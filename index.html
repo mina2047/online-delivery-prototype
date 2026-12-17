@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WZYYU4kodLiwNd67CwHsrWl+vkiDdJ2FaN63673Bbcw='; style-src 'sha256-0GfjZxvlDRgmigK6ndslVUPmnZkUyMZwIw30heV65eM='; connect-src 'self'; worker-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Online delivery prototype</title>
+<style>
+:root { color-scheme: light dark; --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --axis: #c2c2c2; --accent: #257de0; --crit: #dc3c3d; --border: rgba(11, 11, 11, 0.10); --font: system-ui, -apple-system, "Segoe UI", Inter, sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --axis: #474747; --accent: #338ced; --border: rgba(255, 255, 255, 0.10); } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; font-family: var(--font); font-size: 14px; color: var(--ink); background: var(--page); }
+main { width: min(100%, 380px); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 24px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 8px 24px -8px rgba(0, 0, 0, 0.12); }
+h1 { font-size: 18px; margin: 0 0 4px; }
+p { margin: 0 0 16px; color: var(--ink-2); }
+label { display: block; font-size: 12px; font-weight: 600; margin: 12px 0 4px; }
+input { font: inherit; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--axis); border-radius: 8px; background: var(--surface); color: var(--ink); }
+button { font: inherit; font-weight: 600; width: 100%; min-height: 44px; margin-top: 20px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
+button.ghost { margin-top: 12px; background: transparent; color: var(--ink); border: 1px solid var(--axis); }
+button[disabled] { opacity: 0.6; cursor: progress; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.err { min-height: 20px; margin: 12px 0 0; color: var(--ink); font-size: 13px; }
+.err:not(:empty)::before { content: "!"; display: inline-grid; place-items: center; width: 16px; height: 16px; margin-right: 6px; border-radius: 50%; background: var(--crit); color: #fff; font-size: 11px; font-weight: 800; }
+.note { min-height: 20px; margin: 12px 0 0; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Private page</h1>
+  <section id="signin" aria-label="Sign in">
+    <p>Sign in to open it.</p>
+    <form id="f" autocomplete="on">
+      <label for="u">Username</label>
+      <input id="u" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <label for="p">Password</label>
+      <input id="p" name="password" type="password" autocomplete="current-password" required>
+      <button id="b" type="submit">Open</button>
+      <div class="err" id="e" role="alert" aria-live="assertive"></div>
+    </form>
+  </section>
+  <section id="in" aria-label="Signed in" hidden>
+    <p>You are signed in on this device until <span id="until"></span>.</p>
+    <button id="go" type="button">Open</button>
+    <button id="out" type="button" class="ghost">Sign out on this device</button>
+  </section>
+  <p class="note" id="n" role="status" aria-live="polite"></p>
+</main>
+<script>
+'use strict';
+(() => {
+  const HOURS = 24, DB = "lock-online-delivery-prototype", START_MS = 15000;
+  const $ = (id) => document.getElementById(id);
+  const form = $('f'), btn = $('b'), err = $('e'), note = $('n');
+  const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  if (!(window.isSecureContext && window.crypto && crypto.subtle && 'serviceWorker' in navigator && window.indexedDB && window.DecompressionStream)) {
+    err.textContent = 'This browser cannot open the page. Use a recent Chrome, Edge, Safari or Firefox, outside a private window.';
+    btn.disabled = true;
+    return;
+  }
+
+  /* One small key store per site; the key is kept as a non-extractable CryptoKey where the browser allows it. */
+  const idb = (mode, fn) => new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('k');
+    req.onerror = () => reject(req.error || new Error('storage'));
+    req.onsuccess = () => {
+      const db = req.result;
+      let tx = null, op = null;
+      try { tx = db.transaction('k', mode); op = fn(tx.objectStore('k')); }
+      catch (e) { try { if (tx) tx.abort(); } catch (x) { /* already finished */ } db.close(); reject(e); return; }
+      tx.oncomplete = () => { db.close(); resolve(op ? op.result : undefined); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error('storage')); };
+    };
+  });
+
+  /* Only a page inside app/ may be the target after sign-in (no open redirect). */
+  const SAFE = /^app\/[A-Za-z0-9._\/-]*(\?[A-Za-z0-9._~%&=+\/-]*)?(#[A-Za-z0-9._~%&=+\/?-]*)?$/;
+  const params = new URLSearchParams(location.search);
+  let next = params.get('next') || 'app/';
+  if (!next.includes('#') && location.hash) next += location.hash;
+  if (!SAFE.test(next) || next.includes('..') || next.includes('//')) next = 'app/';
+  const go = () => location.replace(new URL(next, location.href).href);
+
+  const ready = navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' })
+    .then(() => Promise.race([navigator.serviceWorker.ready,
+      new Promise((resolve, reject) => setTimeout(() => reject(new Error('timeout')), START_MS))]))
+    .catch(() => { throw new Error('Could not start the page in this browser. Use a normal window of a recent Chrome, Edge, Safari or Firefox.'); });
+  ready.catch(() => { /* reported when the user opens the page */ });
+
+  let box = null;
+  const vault = async () => {
+    if (box) return box;
+    let res = null;
+    try { res = await fetch('vault.json', { cache: 'no-cache' }); } catch (e) { res = null; }
+    if (!res || !res.ok) throw new Error('Could not load the page. Check the connection and try again.');
+    box = await res.json();
+    return box;
+  };
+  const show = (rec) => {
+    $('signin').hidden = !!rec;
+    $('in').hidden = !rec;
+    if (rec) $('until').textContent = new Date(rec.exp).toLocaleString();
+  };
+  const current = async () => {
+    try {
+      const rec = await idb('readonly', (s) => s.get('current'));
+      if (!rec || !(rec.exp > Date.now())) return null;
+      return rec.salt === (await vault()).salt ? rec : null;
+    } catch (e) { return null; }
+  };
+  const fail = (e) => (e && /^(Wrong|Could)/.test(e.message || '') ? e.message : 'Could not open the page. Try again.');
+
+  current().then(show);
+
+  $('go').addEventListener('click', async () => {
+    note.textContent = '';
+    try { await ready; go(); } catch (e) { note.textContent = fail(e); }
+  });
+  $('out').addEventListener('click', async () => {
+    try { await idb('readwrite', (s) => s.delete('current')); } catch (e) { /* nothing was stored */ }
+    const sw = navigator.serviceWorker.controller;
+    if (sw) sw.postMessage('forget');
+    show(null);
+    note.textContent = 'Signed out on this device.';
+  });
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    err.textContent = ''; note.textContent = '';
+    btn.disabled = true; btn.textContent = 'Opening…';
+    try {
+      const b = await vault();
+      const secret = new TextEncoder().encode($('u').value.trim().toLowerCase() + '\n' + $('p').value);
+      const base = await crypto.subtle.importKey('raw', secret, 'PBKDF2', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(b.salt), iterations: b.iter }, base, 256);
+      const key = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['decrypt']);
+      try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(b.iv) }, key, bytes(b.ct)); }
+      catch (e) { throw new Error('Wrong username or password.'); }
+      const now = Date.now(), rec = { salt: b.salt, stamp: now, exp: now + HOURS * 3600000 };
+      try { await idb('readwrite', (s) => s.put(Object.assign({ key }, rec), 'current')); }
+      catch (e) { await idb('readwrite', (s) => s.put(Object.assign({ raw: bits }, rec), 'current')); }
+      await ready;
+      go();
+    } catch (e) {
+      err.textContent = fail(e);
+      btn.disabled = false; btn.textContent = 'Open';
+      $('p').select();
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-YgOr9jSTvBgat21O9ucqtFlvOgEIPThpJHeEQuPW4V4='; style-src 'sha256-cZAhiitvgS/xcZJrhPEtPRVTkmqHaw1HG00tZaGCnag='; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Not found</title>
+<style>
+:root { color-scheme: light dark; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; font-family: system-ui, -apple-system, "Segoe UI", Inter, sans-serif; font-size: 14px; }
+main { max-width: 380px; text-align: center; }
+h1 { font-size: 18px; margin: 0 0 8px; }
+a { color: inherit; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Page not found</h1>
+  <p><a href="/online-delivery-prototype/">Open the sign-in page</a></p>
+</main>
+<script>
+'use strict';
+(() => {
+  /* A link into the locked app opened before the page helper is installed: sign in first, then come back here. */
+  const base = "/online-delivery-prototype/";
+  const path = location.pathname;
+  if (path.startsWith(base + 'app')) {
+    location.replace(base + 'index.html?next=' + encodeURIComponent(path.slice(base.length) + location.search) + location.hash);
+  }
+})();
+</script>
+</body>
+</html>
